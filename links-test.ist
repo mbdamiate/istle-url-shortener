@@ -1,0 +1,78 @@
+(use files)
+(use sequences)
+(use text)
+(use "links" open-links close-links link-of all-links create-link visit-link delete-link)
+
+(define with-links
+  (function (action)
+    (do
+      (after-test (function () (files/delete-tree "test-links")))
+      (let (links (try (open-links "test-links")))
+        (do (action links) (try (close-links links)))))))
+
+(define kind-of
+  (function (value) (if (error? value) (get (error-data value) :kind) value)))
+
+(test "creates links with a name of their own or a chosen one"
+  (with-links
+    (function (links)
+      (let (named (try (create-link links " https://example.com/a?b=1#c " " Docs ")))
+        (do
+          (assert (= (get named :name) "docs"))
+          (assert (= (get named :address) "https://example.com/a?b=1#c"))))
+      (let (chosen (try (create-link links "http://example.com" nil)))
+        (do
+          (assert (= (length (get chosen :name)) 6))
+          (assert (= (link-of links (get chosen :name)) chosen)))))))
+
+(test "refuses addresses that are not of the web, or would break a header"
+  (with-links
+    (function (links)
+      (each
+        (function (address)
+          (assert (= (kind-of (create-link links address "a")) :invalid-address)))
+        [nil "" "example.com" "javascript:alert(1)" "https://" "https:///a" "https://a b"
+         "https://a\r\nset-cookie: b=1" "https://á.example" "file:///etc/passwd"
+         (string "https://a/" (text/join (map text/of (sequences/range 1000 1600)) ""))])
+      (assert (empty? (all-links links))))))
+
+(test "refuses names that are taken, reserved or not valid"
+  (with-links
+    (function (links)
+      (try (create-link links "https://example.com" "docs"))
+      (each
+        (function ([name kind])
+          (assert (= (kind-of (create-link links "https://example.com" name)) kind)))
+        [["docs" :name-taken] ["DOCS" :name-taken] ["links" :name-taken] ["health" :name-taken]
+         ["a b" :invalid-name] ["-a" :invalid-name] ["../a" :invalid-name] ["á" :invalid-name]]))))
+
+(test "two requests for the same name create one link"
+  (with-links
+    (function (links)
+      (let (one (start create-link links "https://example.com/1" "same")
+            other (start create-link links "https://example.com/2" "same")
+            kinds (map kind-of [(wait one) (wait other)]))
+        (do
+          (assert (= (length (filter (function (kind) (= kind :name-taken)) kinds)) 1))
+          (assert (= (length (all-links links)) 1)))))))
+
+(test "keeps the links, their visits and what was deleted when it opens again"
+  (with-links
+    (function (links)
+      (try (create-link links "https://example.com/1" "one"))
+      (try (create-link links "https://example.com/2" "two"))
+      (each (function (visit) (try (wait visit)))
+            (map (function (i) (start visit-link links "one")) [1 2 3]))
+      (assert (try (delete-link links "two")))
+      (assert (not (try (delete-link links "two"))))
+      (assert (= (visit-link links "two") nil))
+      (try (create-link links "https://example.com/3" "two"))
+      (let (before (all-links links))
+        (do
+          (try (close-links links))
+          (let (again-open (try (open-links "test-links")))
+            (do
+              (assert (= (all-links again-open) before))
+              (assert (= (get (link-of again-open "one") :visits) 3))
+              (assert (= (get (link-of again-open "two") :address) "https://example.com/3"))
+              (try (close-links again-open)))))))))

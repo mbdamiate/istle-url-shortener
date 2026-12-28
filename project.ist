@@ -1,0 +1,3 @@
+(table :name "url-shortener" :istle "0.1.0"
+       :packages (table "web-framework" (table :repository "https://github.com/mbdamiate/istle-web-framework" :version "0.1.1")
+                        "event-store" (table :repository "https://github.com/mbdamiate/istle-event-store" :version "0.1.1")))

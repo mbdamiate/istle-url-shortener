@@ -1,0 +1,132 @@
+; What the service answers: a page with the links and a form, and a redirect for each name.
+(use clock)
+(use dates)
+(use files)
+(use json)
+(use text)
+(use (package web-framework) handler-of form-of page redirect-to)
+(use (package web-framework "cookies") cookie-of with-cookie without-cookie)
+(use "links" link-of all-links create-link visit-link delete-link)
+(export service-of)
+
+(define style (string (try (read-all (try (files/open (source-path "style.css")))))))
+
+(define show-style
+  (function (request)
+    (table :status 200
+           :headers (table "content-type" "text/css; charset=utf-8" "cache-control" "max-age=3600")
+           :body style)))
+
+; What happened to a form, shown once in the page that comes after it. It is signed, so that only
+; this service can put words in the page.
+(define with-notice
+  (function (response key notice)
+    (with-cookie response "notice" notice (table :key key :secure false :max-age 60))))
+
+(define link-row
+  (function (link)
+    (let (name (get link :name)
+          address (get link :address))
+      [:tr
+       [:td [:a (table :href (string "/" name)) name]]
+       [:td (table :class "address") address]
+       [:td (get link :visits)]
+       [:td (text/slice (dates/text (get link :created)) 0 10)]
+       [:td [:form (table :method "post" :action (string "/links/" name "/delete"))
+             [:button "Delete"]]]])))
+
+(define show-links
+  (function (links key)
+    (function (request)
+      (let (notice (cookie-of request "notice" (table :key key))
+            all (all-links links))
+        (without-cookie
+          (page
+            [:html (table :lang "en")
+             [:head
+              [:meta (table :charset "utf-8")]
+              [:meta (table :name "viewport" :content "width=device-width")]
+              [:title "Links"]
+              [:link (table :rel "stylesheet" :href "/links/style.css")]]
+             [:body
+              [:h1 "Links"]
+              (if notice [:p (table :class "notice" :role "status") notice] nil)
+              [:form (table :method "post" :action "/links")
+               [:label "Address " [:input (table :name "address" :type "url" :required true
+                                                 :placeholder "https://")]]
+               [:label "Name " [:input (table :name "name" :placeholder "chosen for you")]]
+               [:button "Shorten"]]
+              (if (empty? all)
+                [:p "There are no links yet."]
+                [:table
+                 [:thead [:tr [:th "Name"] [:th "Address"] [:th "Visits"] [:th "Created"] [:th]]]
+                 [:tbody (map link-row all)]])]])
+          "notice")))))
+
+(define add-link
+  (function (links key)
+    (function (request)
+      (let (form (try (form-of request))
+            back (try (redirect-to [])))
+        (match (create-link links (get form "address") (get form "name"))
+          (error (or :invalid-address :invalid-name :name-taken) message)
+          (with-notice back key (string "Nothing was created: " message "."))
+          link
+          (with-notice back key (string "/" (get (try link) :name) " was created.")))))))
+
+(define remove-link
+  (function (links key)
+    (function (request)
+      (let (name (get (get request :parameters) :name)
+            back (try (redirect-to [])))
+        (if (try (delete-link links name))
+          (with-notice back key (string "/" name " was deleted."))
+          (table :status 404 :body "not found"))))))
+
+; The redirect is temporary and nobody keeps it, so that each visit comes here and counts.
+(define follow-link
+  (function (links)
+    (function (request)
+      (let (name (text/lower-case (get (get request :parameters) :name))
+            link (try (if (= (get request :method) "HEAD")
+                        (link-of links name)
+                        (visit-link links name))))
+        (if link
+          (table :status 302
+                 :headers (table "location" (get link :address) "cache-control" "no-store"))
+          (table :status 404 :body "not found"))))))
+
+(define show-health
+  (function (links)
+    (function (request)
+      (table :status 200
+             :headers (table "content-type" "application/json")
+             :body (json/of (table "status" "ok" "links" (length (all-links links))))))))
+
+; Writes a line for each request, with its time in milliseconds. A handler that faults writes none
+; here: http/serve reports it.
+(define log-requests
+  (function (handler log)
+    (function (request)
+      (let (start-time (clock/running-time)
+            response (handler request))
+        (do
+          (log (dates/text (clock/current-time))
+               (get request :method)
+               (get request :path)
+               (if (error? response) response (get response :status))
+               (- (clock/running-time) start-time))
+          response)))))
+
+; The handler of the service, where the key signs the cookies and log receives what to write for each
+; request.
+(define service-of
+  (function (links key log)
+    (log-requests
+      (handler-of [["GET" [] (show-links links key)]
+                   ["GET" ["health"] (show-health links)]
+                   ["GET" ["links" "style.css"] show-style]
+                   ["POST" ["links"] (add-link links key)]
+                   ["POST" ["links" :name "delete"] (remove-link links key)]
+                   ["GET" [:name] (follow-link links)]])
+      log)))

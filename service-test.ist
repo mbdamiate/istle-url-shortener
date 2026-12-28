@@ -1,0 +1,79 @@
+(use files)
+(use http)
+(use json)
+(use text)
+(use "links" open-links link-of)
+(use "service" service-of)
+
+(define key "0123456789abcdef0123456789abcdef")
+
+; Calls the action with a function that sends a request to a new service, and with its links.
+(define with-service
+  (function (action)
+    (do
+      (after-test (function () (files/delete-tree "test-service")))
+      (let (links (try (open-links "test-service"))
+            service (service-of links key (function ((rest words)) nil)))
+        (action
+          (function (method path headers form)
+            (service (table :method method :path path :headers headers
+                            :body (buffer (http/query-of form)))))
+          links)))))
+
+(define form-headers (table "content-type" "application/x-www-form-urlencoded"))
+(define header (function (response name) (get (get response :headers) name)))
+(define cookie-sent
+  (function (response) (table "cookie" (first (text/split (first (get response :set-cookies)) ";")))))
+(define has? (function (response piece) (text/position-of (get response :body) piece)))
+
+(test "creates a link, says so once and follows it"
+  (with-service
+    (function (ask links)
+      (let (created (ask "POST" "/links" form-headers
+                         (table "address" "https://example.com/<b>" "name" "docs"))
+            page (ask "GET" "/" (cookie-sent created) (table)))
+        (do
+          (assert (= [(get created :status) (header created "location")] [303 "/"]))
+          (assert (has? page "/docs was created."))
+          (assert (has? page "https://example.com/&lt;b&gt;"))
+          (assert (not (has? (ask "GET" "/" (table) (table)) "was created")))))
+      (let (response (ask "GET" "/Docs" (table) (table)))
+        (assert (= [(get response :status) (header response "location")]
+                   [302 "https://example.com/<b>"])))
+      (ask "HEAD" "/docs" (table) (table))
+      (assert (= (get (link-of links "docs") :visits) 1)))))
+
+(test "says why a link was not created"
+  (with-service
+    (function (ask links)
+      (let (refused (ask "POST" "/links" form-headers (table "address" "javascript:alert(1)")))
+        (assert (has? (ask "GET" "/" (cookie-sent refused) (table)) "Nothing was created"))))))
+
+(test "does not show a notice that it did not write"
+  (with-service
+    (function (ask links)
+      (let (page (ask "GET" "/" (table "cookie" "notice=send%20money") (table)))
+        (do (assert (= (get page :status) 200)) (assert (not (has? page "money"))))))))
+
+(test "deletes a link"
+  (with-service
+    (function (ask links)
+      (ask "POST" "/links" form-headers (table "address" "https://example.com" "name" "docs"))
+      (assert (= (get (ask "POST" "/links/docs/delete" (table) (table)) :status) 303))
+      (assert (= (get (ask "GET" "/docs" (table) (table)) :status) 404))
+      (assert (= (get (ask "POST" "/links/docs/delete" (table) (table)) :status) 404)))))
+
+(test "refuses forms of other sites"
+  (with-service
+    (function (ask links)
+      (let (response (ask "POST" "/links" (put form-headers "sec-fetch-site" "cross-site")
+                          (table "address" "https://example.com" "name" "docs")))
+        (do
+          (assert (= (get response :status) 403))
+          (assert (= (link-of links "docs") nil)))))))
+
+(test "tells its health"
+  (with-service
+    (function (ask links)
+      (assert (= (json/parse (get (ask "GET" "/health" (table) (table)) :body))
+                 (table "status" "ok" "links" 0))))))

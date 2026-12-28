@@ -1,0 +1,36 @@
+; Starts the service. SHORTENER_ADDRESS, SHORTENER_PORT and SHORTENER_DATA change where it listens and
+; the directory of its data.
+(use files)
+(use http)
+(use networking)
+(use randomness)
+(use standard-streams print)
+(use system)
+(use text)
+(use (package web-framework "cookies") with-cookie)
+(use "links" open-links)
+(use "service" service-of)
+
+(define setting
+  (function (name default) (or (system/environment-variable name) default)))
+
+(define address (setting "SHORTENER_ADDRESS" "127.0.0.1"))
+(define port (try (text/number (setting "SHORTENER_PORT" "8090"))))
+(define data (setting "SHORTENER_DATA" "data"))
+(try (files/create-directories data))
+
+; The key of the cookies, made at the first start.
+(define key
+  (let (path (string data "/key"))
+    (if (try (files/exists? path))
+      (try (read-all (try (files/open path))))
+      (let (key (randomness/buffer 32)
+            file (try (files/open path :create)))
+        (do (try (write-all file key)) (try (files/persist file)) (try (close file)) key)))))
+; Without OpenSSL, or with a key that does not serve, it ends here and not at the first form.
+(try (with-cookie (table) "start" "" (table :key key)))
+
+(define links (try (open-links (string data "/links"))))
+(define listener (try (networking/listen address port 60000)))
+(print "listening on" address port)
+(http/serve listener (service-of links key print))

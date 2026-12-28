@@ -1,0 +1,58 @@
+; Starts the program as the system does, with the istle that the variable ISTLE names, or the one in
+; the PATH.
+(use clock)
+(use files)
+(use http)
+(use networking)
+(use system)
+(use text)
+
+(define istle (or (system/environment-variable "ISTLE") "istle"))
+
+(define free-port
+  (function ()
+    (let (listener (try (networking/listen "127.0.0.1" 0))
+          port (networking/listening-port listener))
+      (do (close listener) port))))
+
+(define wait-for
+  (function (url left)
+    (let (response (http/request (table :url url :limit 5000)))
+      (if (and (error? response) (> left 0))
+        (do (clock/sleep 50) (wait-for url (- left 1)))
+        response))))
+
+; Runs the service, calls the action with its address, and ends it as the system does.
+(define with-program
+  (function (action)
+    (let (port (text/of (free-port))
+          child (try (system/start-process istle [(source-path "main.ist")]
+                                           (table :environment
+                                                  (table "SHORTENER_PORT" port "SHORTENER_DATA" "test-data"
+                                                         "PATH" (or (system/environment-variable "PATH") "")))))
+          base (string "http://127.0.0.1:" port))
+      (do
+        (after-test (function () (system/stop-process (get child :process) :force)))
+        (assert (= (get (try (wait-for (string base "/health") 200)) :status) 200))
+        (action base)
+        (system/stop-process (get child :process))
+        (assert (= (system/wait-process (get child :process)) 143))))))
+
+(test "keeps its links and its key when it starts again"
+  (after-test (function () (files/delete-tree "test-data")))
+  (with-program
+    (function (base)
+      (let (response (try (http/request
+                            (table :url (string base "/links") :method "POST"
+                                   :headers (table "content-type" "application/x-www-form-urlencoded")
+                                   :body (http/query-of (table "address" "https://example.com"
+                                                               "name" "docs"))))))
+        (assert (= (get response :status) 303)))))
+  (let (key (read-all (try (files/open "test-data/key"))))
+    (do
+      (assert (= (length key) 32))
+      (with-program
+        (function (base)
+          (let (response (try (http/request (table :url (string base "/docs")))))
+            (assert (= (get (get response :headers) "location") "https://example.com")))))
+      (assert (= (read-all (try (files/open "test-data/key"))) key)))))

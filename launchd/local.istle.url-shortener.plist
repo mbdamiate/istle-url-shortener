@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>local.istle.url-shortener</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>HOME/.local/bin/istle</string>
+        <string>--memory</string>
+        <string>256M</string>
+        <string>main.ist</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>PROJECT</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>SHORTENER_PORT</key>
+        <string>8090</string>
+        <key>SHORTENER_DATA</key>
+        <string>HOME/Library/Application Support/istle-url-shortener</string>
+    </dict>
+    <!-- Only the user reads the data and the key: 63 is 077 in octal. -->
+    <key>Umask</key>
+    <integer>63</integer>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>HOME/Library/Logs/istle-url-shortener.log</string>
+    <key>StandardErrorPath</key>
+    <string>HOME/Library/Logs/istle-url-shortener.log</string>
+</dict>
+</plist>

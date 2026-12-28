@@ -1,0 +1,124 @@
+; The links, as events in a store: each name has a history of its own, and what the service answers
+; comes from a table in memory, made again from the events when it starts.
+(use json)
+(use randomness)
+(use sequences)
+(use text)
+(use text-patterns)
+(use (package event-store) open-store close-store append-events read-history read-events)
+(export open-links close-links link-of all-links create-link visit-link delete-link)
+
+; What the names of the service itself take, besides those of links.
+(define reserved (table "health" true "links" true))
+(define name-pattern
+  [[:one-of :digit [:range "a" "z"]]
+   [:repeat 0 63 [:one-of "-" :digit [:range "a" "z"]]]])
+; Without those that look like others.
+(define letters-of-names (text/split "a b c d e f g h j k m n p q r s t u v w x y z 2 3 4 5 6 7 8 9" " "))
+
+; Printable ASCII only, since the address goes in a header as it is.
+(define address-pattern
+  [[:or "http://" "https://"]
+   [:one-of :letter :digit "["]
+   [:zero-or-more [:one-of [:range "!" "~"]]]])
+
+; The state of a name after an event. A name whose link was deleted keeps only its version.
+(define apply-event
+  (function (link event)
+    (let (known (or link (table))
+          version (sequences/maximum [(or (get known :version) 0) (get event :version)]))
+      (match (get event :type)
+        "created" (table :address (get (json/parse (get event :data)) "address")
+                         :created (get event :time)
+                         :visits 0
+                         :version version)
+        "visited" (if (get known :address)
+                    (put (put known :visits (+ (get known :visits) 1)) :version version)
+                    (table :version version))
+        "deleted" (table :version version)
+        _ (put known :version version)))))
+
+(define note-event
+  (function (links event)
+    (let (state (get links :state)
+          name (get event :history))
+      (set-cell state
+                (put (cell-value state) name (apply-event (get (cell-value state) name) event))))))
+
+(define open-links
+  (function (path)
+    (let (links (table :store (try (open-store path)) :state (cell (table))))
+      (loop (after 0)
+        (let (events (try (read-events (get links :store) after 1000)))
+          (if (empty? events)
+            links
+            (do
+              (each (function (event) (note-event links event)) events)
+              (again (+ after (length events))))))))))
+
+(define close-links (function (links) (close-store (get links :store))))
+
+(define state-of (function (links name) (or (get (cell-value (get links :state)) name) (table))))
+
+; The link with a name, or nil.
+(define link-of
+  (function (links name)
+    (let (link (state-of links name))
+      (if (get link :address) (put link :name name) nil))))
+
+; Every link, the newest first.
+(define all-links
+  (function (links)
+    (sequences/sort-by
+      (function (link) (get link :created))
+      >
+      (filter
+        (function (link) (get link :address))
+        (map (function ([name link]) (put link :name name))
+             (sequences/pairs (cell-value (get links :state))))))))
+
+; Appends an event to the history of a name, and gives the link as it is then, or nil.
+(define append-event
+  (function (links name expected type data)
+    (let (store (get links :store)
+          version (try (append-events store name expected
+                                      [(table :type type :data (buffer data))]))
+          [event] (try (read-history store name (- version 1) 1)))
+      (do (note-event links event) (link-of links name)))))
+
+(define new-name
+  (function (links)
+    (let (letter (function (i) (get letters-of-names (randomness/integer 0 (length letters-of-names))))
+          name (text/join (map letter (sequences/range 0 6)) ""))
+      (if (link-of links name) (new-name links) name))))
+
+; Creates a link and gives it. Without a name, or with an empty one, it chooses one.
+(define create-link
+  (function (links address name)
+    (let (address (text/trim (or address ""))
+          asked (text/lower-case (text/trim (or name "")))
+          name (if (= asked "") (new-name links) asked))
+      (if (not (and (<= (length address) 2000) (text-patterns/match address address-pattern)))
+        (error :invalid-address "an address starts with http:// or https://, and has no spaces")
+        (if (not (text-patterns/match name name-pattern))
+          (error :invalid-name "a name has up to 64 letters, digits and hyphens, without accents")
+          (if (or (get reserved name) (link-of links name))
+            (error :name-taken (string "the name " name " is taken"))
+            (match (append-event links name (or (get (state-of links name) :version) 0) "created"
+                                 (json/of (table "address" address)))
+              ; Another request took the name while this one waited for the disk.
+              (error :wrong-version) (error :name-taken (string "the name " name " is taken"))
+              link link)))))))
+
+; Counts a visit and gives the link, or nil when there is none.
+(define visit-link
+  (function (links name)
+    (let (link (link-of links name))
+      (and link (do (try (append-event links name :any "visited" "")) link)))))
+
+; Deletes a link, and gives whether there was one.
+(define delete-link
+  (function (links name)
+    (if (link-of links name)
+      (do (try (append-event links name :any "deleted" "")) true)
+      false)))
